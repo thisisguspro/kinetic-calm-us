@@ -1,6 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import {
+  reconcileStripePayoutAndAutoDispatch,
+  dispatchSettledOrderToSupplier,
+  abortOrderBeforeDispatch,
+  summarizePayoutFulfillmentQueue,
+  verifySupplierTrackingWebhookSignature,
+} from './payoutFulfillmentEngine.js';
 
 const PROFILE = {
   "slug": "sensory-haven-us",
@@ -9,7 +16,7 @@ const PROFILE = {
   "currency": "USD",
   "return_days": 30,
   "carrier_default": "USPS Ground Advantage / UPS Ground",
-  "shipping_estimate": "3–6 Business Days across the US (Free US shipping at $65+)",
+  "shipping_estimate": "3–5 business days payment verification & Stripe settlement + 3–7 business days tracked domestic delivery",
   "free_shipping_note": "Orders $65+ ship free within the US; $85+ unlock a complimentary travel calm strip pack.",
   "customs_note": "US warehouse dispatch following CPSIA & ASTM F963 general-wellness material standards.",
   "returns_note": "30-Day US satisfaction return or exchange under FTC guidelines. Defective hardware sliders or torn silicone tools are replaced at zero cost.",
@@ -18,7 +25,7 @@ const PROFILE = {
       "id": "f-track",
       "category": "Orders & Tracking",
       "q": "How do I look up my shipment without signing in?",
-      "a": "Open Track & Help at the top of the page and enter your KC- Order ID plus your checkout email."
+      "a": "Orders confirm strictly after Stripe payment succeeds. We observe a transparent 3–5 business day Stripe settlement & order verification window prior to automated supplier dispatch, after which carrier tracking is emailed immediately."
     },
     {
       "id": "f-cancel",
@@ -339,6 +346,7 @@ export function registerStoreOpsRoutes(app, deps) {
               : 'This order is already in transit or delivered; please select Return or Exchange instead.',
           });
         }
+        saveOrderMutation(rma.order_id, (o) => abortOrderBeforeDispatch(o, 'ADMIN_RMA_REFUND', { locale: PROFILE.locale }));
         const refundRes = await refundOrderWithClawback(order, nowIso);
         if (!refundRes.ok) {
           return res.status(502).json({
@@ -694,6 +702,7 @@ export function registerStoreOpsRoutes(app, deps) {
       alerts: ops.alerts,
       reviews: ops.reviews,
       orders: (getOrdersList() || []).filter((o) => !getOrderStatusMeta(o).isUnpaidDraft).slice(0, 120),
+      payout_fulfillment: summarizePayoutFulfillmentQueue(getOrdersList() || []),
     });
   });
 
@@ -766,5 +775,137 @@ export function registerStoreOpsRoutes(app, deps) {
     ticket.updated_at = new Date().toISOString();
     writeOps(ops);
     return res.json({ ok: true, ticket });
+  });
+
+  // 11. Payout-Settled Auto-Fulfillment Controls (Admin) & Signed Supplier Tracking Webhook
+  app.post('/api/admin/payout-fulfillment/sync', requireAdmin, async (_req, res) => {
+    try {
+      const stripeKey = String(process.env.STRIPE_SECRET_KEY || '').trim();
+      const hasLiveStripe = stripeKey.length >= 10 && !/placeholder|replace_me|example/i.test(stripeKey);
+      let payouts = [];
+      if (hasLiveStripe) {
+        const r = await fetch('https://api.stripe.com/v1/payouts?status=paid&limit=10', {
+          headers: { Authorization: `Bearer ${stripeKey}` },
+          signal: AbortSignal.timeout(12000),
+        });
+        if (r.ok) {
+          const d = await r.json().catch(() => ({}));
+          payouts = Array.isArray(d?.data) ? d.data : [];
+        }
+      }
+      const orders = (getOrdersList() || []).filter((o) => o && !getOrderStatusMeta(o).isUnpaidDraft);
+      let totalReconciled = 0;
+      const runResults = [];
+      const payoutBatches = payouts.length ? payouts : [{ id: `po_manual_sync_${Date.now()}`, arrival_date: Math.floor(Date.now() / 1000) }];
+      for (const po of payoutBatches) {
+        const rec = await reconcileStripePayoutAndAutoDispatch({
+          orders,
+          payoutObj: po,
+          brandConfig: PROFILE,
+          emailService,
+        });
+        totalReconciled += rec.reconciled_count;
+        for (const item of rec.results) {
+          runResults.push(item);
+          const updated = orders.find((x) => (x.order_id || x.id) === item.order_id);
+          if (updated) {
+            saveOrderMutation(item.order_id, (target) => Object.assign(target, updated));
+          }
+        }
+      }
+      return res.json({
+        ok: true,
+        stripe_payouts_checked: payouts.length,
+        reconciled_count: totalReconciled,
+        results: runResults,
+        payout_fulfillment: summarizePayoutFulfillmentQueue(getOrdersList() || []),
+      });
+    } catch (err) {
+      return res.status(500).json({ error: String(err?.message || 'payout_sync_error') });
+    }
+  });
+
+  app.post('/api/admin/payout-fulfillment/dispatch/:orderId', requireAdmin, async (req, res) => {
+    const { orderId } = req.params;
+    const order = findOrderById(orderId);
+    if (!order || getOrderStatusMeta(order).isUnpaidDraft) {
+      return res.status(404).json({ error: isPt ? 'Pedido pago não encontrado.' : 'Paid order not found.' });
+    }
+    const now = new Date();
+    const copy = { ...order, stripe_payout_settled_at: order.stripe_payout_settled_at || now.toISOString(), stripe_payout_id: order.stripe_payout_id || 'ADMIN_VERIFIED_SETTLED' };
+    const result = await dispatchSettledOrderToSupplier(copy, { brandConfig: PROFILE, emailService, now });
+    saveOrderMutation(orderId, (target) => Object.assign(target, copy));
+    return res.json({
+      ok: Boolean(result.ok),
+      order_id: orderId,
+      dispatch_result: result,
+      payout_fulfillment: summarizePayoutFulfillmentQueue(getOrdersList() || []),
+    });
+  });
+
+  app.post('/api/admin/payout-fulfillment/abort/:orderId', requireAdmin, (req, res) => {
+    const { orderId } = req.params;
+    const order = findOrderById(orderId);
+    if (!order) {
+      return res.status(404).json({ error: isPt ? 'Pedido não encontrado.' : 'Order not found.' });
+    }
+    const reason = String(req.body?.reason || 'ADMIN_ABORTED_BEFORE_DISPATCH').slice(0, 120);
+    let aborted = false;
+    saveOrderMutation(orderId, (target) => {
+      aborted = abortOrderBeforeDispatch(target, reason, { locale: PROFILE.locale });
+    });
+    return res.json({
+      ok: true,
+      order_id: orderId,
+      aborted_before_dispatch: aborted,
+      payout_fulfillment: summarizePayoutFulfillmentQueue(getOrdersList() || []),
+    });
+  });
+
+  app.post('/api/webhooks/supplier-tracking', (req, res) => {
+    const secret = String(process.env.SUPPLIER_ERP_HMAC_SECRET || '').trim();
+    const rawBuf = Buffer.isBuffer(req.body) ? req.body : req.rawBody;
+    const check = verifySupplierTrackingWebhookSignature(
+      rawBuf,
+      req.headers['x-guspro-signature'],
+      req.headers['x-guspro-timestamp'],
+      secret
+    );
+    if (!check.ok) {
+      return res.status(check.status || 401).json({ error: check.error });
+    }
+    let body;
+    try {
+      body = JSON.parse(rawBuf.toString('utf8'));
+    } catch {
+      return res.status(400).json({ error: 'Malformed JSON payload.' });
+    }
+    const orderId = String(body?.order_id || '').trim();
+    const trackingCode = String(body?.tracking_code || '').trim().slice(0, 120);
+    const carrier = String(body?.carrier || PROFILE.carrier_default).trim().slice(0, 80);
+    const trackingUrl = String(body?.tracking_url || '').trim().slice(0, 400);
+    if (!orderId || !trackingCode) {
+      return res.status(400).json({ error: 'order_id and tracking_code are required.' });
+    }
+    const updated = saveOrderMutation(orderId, (target) => {
+      const nowIso = new Date().toISOString();
+      target.fulfillment_status = 'SHIPPED';
+      target.settlement_status = 'SETTLED_AUTO_DISPATCHED';
+      target.carrier = carrier;
+      target.tracking_code = trackingCode;
+      target.carrier_tracking_code = trackingCode;
+      if (trackingUrl && /^https:\/\//i.test(trackingUrl)) target.tracking_url = trackingUrl;
+      target.shipped_at = target.shipped_at || nowIso;
+      if (isPt) target.fulfillment_status_label_pt = `Enviado (${carrier} • ${trackingCode})`;
+      else target.fulfillment_status_label = `Shipped (${carrier} • ${trackingCode})`;
+      target.updated_at = nowIso;
+    });
+    if (!updated) {
+      return res.status(404).json({ error: 'Order not found.' });
+    }
+    if (typeof emailService.sendShippingUpdate === 'function') {
+      emailService.sendShippingUpdate(updated, { trackingCode, carrier, trackingUrl }).catch(() => {});
+    }
+    return res.json({ ok: true, order_id: orderId, status: 'SHIPPED', tracking_code: trackingCode });
   });
 }

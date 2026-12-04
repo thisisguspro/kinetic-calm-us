@@ -160,6 +160,9 @@ export default function LegalViews({ open, initialTab = 'fda', onClose }) {
               <p style={{ margin: 0 }}>
                 Because Taba platinum-silicone pads are tactile skin-contact objects, opened squishies are covered by a 7-day transit-defect or premature-seam-tear replacement guarantee rather than resale return.
               </p>
+              <p data-settlement-policy="true" style={{ margin: 0 }}>
+                <strong>Payment Verification &amp; Stripe Settlement Window (3–5 Business Days):</strong> For direct-checkout orders, automated supplier dispatch occurs after standard Stripe payout settlement (3–5 business days following payment confirmation). Orders canceled prior to supplier dispatch receive an immediate full refund, and carrier tracking is emailed as soon as your shipment leaves fulfillment.
+              </p>
             </div>
           )}
 

@@ -30,6 +30,11 @@ import {
 import { createLivePriceSync } from '../shared/livePriceSync.js';
 import { createEmailService } from './emailService.js';
 import { registerStoreOpsRoutes } from './storeOpsModule.js';
+import {
+  markOrderAwaitingStripeSettlement,
+  abortOrderBeforeDispatch,
+  reconcileStripePayoutAndAutoDispatch,
+} from './payoutFulfillmentEngine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -128,12 +133,13 @@ app.use((req, res, next) => {
 });
 
 app.use('/api/webhooks/stripe', express.raw({ type: '*/*', limit: '64kb' }));
+app.use('/api/webhooks/supplier-tracking', express.raw({ type: '*/*', limit: '64kb' }));
 
 app.use(
   express.json({
     limit: '64kb',
     verify: (req, _res, buf) => {
-      if (req.originalUrl && req.originalUrl.startsWith('/api/webhooks/stripe')) {
+      if (req.originalUrl && (req.originalUrl.startsWith('/api/webhooks/stripe') || req.originalUrl.startsWith('/api/webhooks/supplier-tracking'))) {
         req.rawBody = Buffer.from(buf);
       }
     },
@@ -280,7 +286,7 @@ function isTrustedOriginHeader(urlLike, hostHeader) {
 
 app.use('/api', (req, res, next) => {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
-  if (req.path.startsWith('/webhooks/stripe')) return next();
+  if (req.path.startsWith('/webhooks/stripe') || req.path.startsWith('/webhooks/supplier-tracking')) return next();
   const sfs = String(req.get('sec-fetch-site') || '').toLowerCase();
   if (sfs === 'cross-site') {
     return res.status(403).json({ error: 'CSRF cross-site write blocked.' });
@@ -893,7 +899,7 @@ function finalizePaidOrder(store, orderId, stripeSession) {
     product_name: line.name,
     quantity: Math.max(1, Number(line.quantity || 1)),
     ship_to: verifiedShipping,
-    status: 'REQUEST_SENT',
+    status: 'HELD_AWAITING_STRIPE_SETTLEMENT',
     requested_at: nowIso,
   }));
 
@@ -905,7 +911,7 @@ function finalizePaidOrder(store, orderId, stripeSession) {
   order.shipping_address = verifiedShipping;
   order.shipping_details = stripeSession?.shipping_details || order.shipping_details || verifiedShipping;
   order.stripe_payment_intent_id = stripeSession?.payment_intent || order.stripe_payment_intent_id || null;
-  order.fulfillment_status = 'REQUEST_SENT_AFTER_PAYMENT';
+  markOrderAwaitingStripeSettlement(order, { locale: 'en-US', now: new Date() });
   order.fulfillment_requested_at = nowIso;
   order.fulfillment_request_id = requestId;
   order.fulfillment_dispatches = dispatches;
@@ -921,7 +927,7 @@ function finalizePaidOrder(store, orderId, stripeSession) {
       customer_email: order.customer_email,
       shipping_address: verifiedShipping,
       dispatches,
-      status: 'REQUEST_SENT_AFTER_PAYMENT',
+      status: 'AWAITING_STRIPE_SETTLEMENT',
       requested_at: nowIso,
     });
   }
@@ -1152,7 +1158,7 @@ app.get('/api/checkout/verify', async (req, res) => {
   }
 });
 
-app.post('/api/webhooks/stripe', (req, res) => {
+app.post('/api/webhooks/stripe', async (req, res) => {
   const webhookSecret = isRealCred(process.env.STRIPE_WEBHOOK_SECRET)
     ? process.env.STRIPE_WEBHOOK_SECRET.trim()
     : '';
@@ -1210,6 +1216,24 @@ app.post('/api/webhooks/stripe', (req, res) => {
     store.pending_checkouts = (store.pending_checkouts || []).filter(
       (d) => !(orderId && d.id === orderId) && !(sessionObj.id && d.stripe_session_id === sessionObj.id)
     );
+  } else if (event.type === 'charge.refunded' || event.type === 'charge.dispute.created') {
+    const obj = event.data?.object || {};
+    const pi = typeof obj.payment_intent === 'string' ? obj.payment_intent : obj.payment_intent?.id || null;
+    const target = (store.orders || []).find(
+      (o) => (obj.metadata?.order_id && o.id === obj.metadata.order_id) || (pi && o.stripe_payment_intent_id === pi)
+    );
+    if (target) {
+      abortOrderBeforeDispatch(target, event.type, { locale: 'en-US', now: new Date() });
+      if (target.status !== 'REFUNDED') target.status = 'REFUNDED';
+    }
+  } else if (event.type === 'payout.paid') {
+    await reconcileStripePayoutAndAutoDispatch({
+      orders: store.orders || [],
+      payoutObj: event.data?.object || {},
+      brandConfig: { slug: 'sensory-haven-us', brand: 'Kinetic Calm', locale: 'en-US', currency: 'USD' },
+      emailService,
+      now: new Date(),
+    });
   }
   if (event.id) {
     store.processed_webhooks[event.id] = new Date().toISOString();

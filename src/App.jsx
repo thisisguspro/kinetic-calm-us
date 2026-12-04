@@ -1917,7 +1917,20 @@ export default function App() {
                     )}
                   </div>
                   <div style={{ fontSize: '0.73rem', color: 'var(--text-muted)', lineHeight: 1.45 }}>
-                    Orders confirm in Order History and dispatch to fulfillment only after Stripe payment succeeds.
+                    <div
+                      data-payout-settlement-notice="true"
+                      style={{
+                        padding: '0.65rem 0.75rem',
+                        borderRadius: '0.6rem',
+                        border: '1px solid #d97706',
+                        backgroundColor: '#fffbeb',
+                        color: '#78350f',
+                        fontSize: '0.73rem',
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      <strong>Processing &amp; Payment Verification (3–5 Business Days):</strong> After Stripe confirms payment, please allow 3–5 business days for Stripe settlement before automated supplier dispatch and tracking. Cancellations prior to dispatch receive an immediate full refund.
+                    </div>
                   </div>
 
                   <button

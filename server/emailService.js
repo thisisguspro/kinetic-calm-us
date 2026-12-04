@@ -272,7 +272,7 @@ export function createEmailService({ rootDir, dataDir }) {
 
     const intro = isPt
       ? 'Seu pagamento foi aprovado com segurança e nossa equipe já iniciou a separação para envio.'
-      : 'Your payment succeeded and our studio is preparing your order for fulfillment.';
+      : 'Your Stripe payment succeeded. Your order is now in our 3–5 business day payment verification and settlement window prior to automated supplier dispatch and carrier tracking.';
 
     const htmlBody = `
       <p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;">${escapeHtml(intro)}</p>
@@ -396,6 +396,46 @@ export function createEmailService({ rootDir, dataDir }) {
     return sendEmail({ type: 'SAVED_CART_REMINDER', to, subject, title: subject, htmlBody, skipRealSend: opts.skipRealSend });
   }
 
+
+  async function sendPayoutSettledAdminAlert(order, payload = {}) {
+    const orderId = order?.order_id || order?.id || 'ORDER';
+    const isPt = STORE_CONFIG.locale === 'pt-BR';
+    const ship = payload?.shipping_address || order?.shipping_address || {};
+    const items = Array.isArray(payload?.items) && payload.items.length ? payload.items : normalizeItemsList(order);
+    const rows = items.map((it) => `
+      <li style="margin-bottom:6px;">
+        <strong>${escapeHtml(it.title || it.sku || 'Item')}</strong> × ${Number(it.quantity || it.qty || 1)}
+        ${it.verified_source_url ? ` — <a href="${escapeHtml(it.verified_source_url)}">Supplier Link</a>` : ''}
+      </li>
+    `).join('');
+    const subject = isPt
+      ? `[Saldo Compensado] Pedido #${orderId} pronto para despacho — ${STORE_CONFIG.brand}`
+      : `[Payout Cleared] Order #${orderId} Ready for Dispatch — ${STORE_CONFIG.brand}`;
+    const htmlBody = `
+      <p style="margin:0 0 12px 0;font-size:14px;line-height:1.6;">
+        ${isPt
+          ? `A compensação bancária do Stripe (<strong>${escapeHtml(order?.stripe_payout_id || 'payout.paid')}</strong>) foi confirmada para o pedido <strong>#${escapeHtml(orderId)}</strong>. O valor já está liberado; nenhum custo foi adiantado antes da liquidação.`
+          : `Stripe payout settlement (<strong>${escapeHtml(order?.stripe_payout_id || 'payout.paid')}</strong>) has cleared for order <strong>#${escapeHtml(orderId)}</strong>. Funds are settled and safe to fulfill (connect CJ Dropshipping or Bling/ERP webhook for 100% hands-free ordering).`}
+      </p>
+      <div style="padding:12px 14px;background:#faf8f4;border:1px solid #e5e0d5;border-radius:8px;font-size:13px;line-height:1.6;margin-bottom:12px;">
+        <strong>${isPt ? 'Destinatário:' : 'Ship To:'}</strong> ${escapeHtml(ship.full_name || '')} (${escapeHtml(order?.customer_email || '')})<br/>
+        ${escapeHtml([ship.street, ship.number, ship.complement, ship.neighborhood].filter(Boolean).join(', '))}<br/>
+        ${escapeHtml([ship.city, ship.state, ship.postal_code || ship.cep || ship.zip, ship.country].filter(Boolean).join(' • '))}<br/>
+        ${ship.phone ? `Tel: ${escapeHtml(ship.phone)}` : ''}
+      </div>
+      <ul style="padding-left:18px;font-size:13px;">${rows}</ul>
+    `;
+    return sendEmail({
+      type: 'PAYOUT_SETTLED_ADMIN_ALERT',
+      to: STORE_CONFIG.support_email,
+      subject,
+      title: subject,
+      htmlBody,
+      text: `${subject} — Order ${orderId}`,
+      orderId,
+    });
+  }
+
   return {
     storeConfig: STORE_CONFIG,
     getCredentials,
@@ -403,6 +443,7 @@ export function createEmailService({ rootDir, dataDir }) {
     readOutbox,
     sendEmail,
     sendOrderConfirmation,
+    sendPayoutSettledAdminAlert,
     sendShippingUpdate,
     sendRmaStatusEmail,
     sendSupportTicketEmail,

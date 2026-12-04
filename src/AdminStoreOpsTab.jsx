@@ -23,6 +23,34 @@ export function AdminStoreOpsTab() {
     load();
   }, [load]);
 
+
+  const handleSyncPayouts = async () => {
+    setMsg('Syncing settled Stripe payouts...');
+    const res = await fetch('/api/admin/payout-fulfillment/sync', { method: 'POST' });
+    const d = await res.json().catch(() => ({}));
+    setMsg(res.ok ? `Payout sync complete • orders reconciled: ${d.reconciled_count ?? 0}` : d.error || 'Payout sync failed.');
+    await load();
+  };
+
+  const handleDispatchOrder = async (orderId) => {
+    setMsg(`Dispatching order ${orderId}...`);
+    const res = await fetch(`/api/admin/payout-fulfillment/dispatch/${encodeURIComponent(orderId)}`, { method: 'POST' });
+    const d = await res.json().catch(() => ({}));
+    setMsg(res.ok ? `${orderId} -> ${d.dispatch_result?.provider || 'OK'}` : d.error || 'Dispatch failed.');
+    await load();
+  };
+
+  const handleAbortOrder = async (orderId) => {
+    const res = await fetch(`/api/admin/payout-fulfillment/abort/${encodeURIComponent(orderId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason: 'ADMIN_MANUAL_ABORT' }),
+    });
+    const d = await res.json().catch(() => ({}));
+    setMsg(res.ok ? `${orderId} -> Aborted before supplier dispatch ($0 cost)` : d.error || 'Abort failed.');
+    await load();
+  };
+
   const handleVerifySmtp = async () => {
     setMsg('Verifying Gmail SMTP...');
     const res = await fetch('/api/admin/email/verify', { method: 'POST' });
@@ -57,6 +85,54 @@ export function AdminStoreOpsTab() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+      {/* Payout-Settled Auto-Fulfillment Queue */}
+      <div className="club-box" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          <div>
+            <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--ruby)' }}>
+              PAYOUT-SETTLED AUTO-FULFILLMENT ENGINE (3–5 BUSINESS DAY HOLD)
+            </div>
+            <div style={{ fontSize: '13px', fontWeight: 700, marginTop: '2px' }}>
+              Awaiting Stripe Payout: {data?.payout_fulfillment?.counts?.awaiting_settlement ?? 0} • Auto-Dispatched: {data?.payout_fulfillment?.counts?.auto_dispatched ?? 0} • Settled Ready: {data?.payout_fulfillment?.counts?.settled_ready_manual ?? 0} • Aborted Pre-Dispatch: {data?.payout_fulfillment?.counts?.aborted_before_dispatch ?? 0}
+            </div>
+            <div style={{ fontSize: '11.5px', color: 'var(--muted)', marginTop: '4px' }}>
+              Stripe Payout Webhook: <strong>{data?.payout_fulfillment?.connectors?.stripe_payout_webhook_ready ? 'Live' : 'Pending'}</strong> •
+              CJ Wallet API: <strong>{data?.payout_fulfillment?.connectors?.cj_dropshipping_wallet_ready ? 'Connected' : 'Not Configured'}</strong> •
+              Signed ERP Webhook: <strong>{data?.payout_fulfillment?.connectors?.erp_webhook_ready ? 'Connected' : 'Not Configured'}</strong>
+            </div>
+          </div>
+          <button type="button" className="btn-ghost" style={{ width: 'auto', padding: '8px 14px', fontSize: '11px' }} onClick={handleSyncPayouts}>
+            <RefreshCw size={13} /> <span>Sync Settled Stripe Payouts</span>
+          </button>
+        </div>
+        {(data?.payout_fulfillment?.queue || []).length === 0 ? (
+          <p style={{ fontSize: '12px', color: 'var(--muted)', margin: 0 }}>
+            No orders currently in payout settlement queue (Zero Fake Data).
+          </p>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {data.payout_fulfillment.queue.map((q) => (
+              <div key={q.order_id} style={{ padding: '10px 12px', border: '1px solid #d6cec2', background: '#fff', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                <div style={{ fontSize: '12px' }}>
+                  <strong>{q.order_id}</strong> • {q.customer_email} • Status: <strong>{q.settlement_status}</strong>
+                  {q.supplier_order_id ? ` • Supplier: ${q.supplier_order_id}` : ''}
+                  {q.tracking_code ? ` • Tracking: ${q.tracking_code}` : ''}
+                  {q.supplier_dispatch_error ? ` • Error: ${q.supplier_dispatch_error}` : ''}
+                </div>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                  {q.settlement_status !== 'SETTLED_AUTO_DISPATCHED' && q.settlement_status !== 'ABORTED_BEFORE_DISPATCH' && (
+                    <button type="button" className="share-chip" onClick={() => handleDispatchOrder(q.order_id)}>Auto-Dispatch Now</button>
+                  )}
+                  {q.settlement_status === 'AWAITING_STRIPE_SETTLEMENT' && (
+                    <button type="button" className="share-chip" style={{ borderColor: '#991b1b', color: '#991b1b' }} onClick={() => handleAbortOrder(q.order_id)}>Abort Hold</button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       <div className="club-box" style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', alignItems: 'center' }}>
         <div>
           <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--ruby)' }}>TRANSACTIONAL GMAIL SMTP DISPATCHER</div>
