@@ -1,3 +1,4 @@
+import GusProStoresStrip from './GusProStoresStrip.jsx';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ShoppingBag,
@@ -14,9 +15,16 @@ import {
   User,
   ShieldCheck,
   ExternalLink,
-  MapPin
+  MapPin,
+  Heart,
+  HelpCircle,
+  Search
 } from 'lucide-react';
 import LegalViews from './LegalViews.jsx';
+import { ProductDetailDrawer } from './ProductDetailDrawer.jsx';
+import { StoreHelpAndTrackModal } from './StoreHelpAndTrackModal.jsx';
+import { PrintableInvoiceModal } from './PrintableInvoiceModal.jsx';
+import { StoreConciergeWidget } from './StoreConciergeWidget.jsx';
 import {
   CustomerAccountModal,
   AdminConsoleModal,
@@ -28,11 +36,11 @@ import {
 } from './SensoryMetersAndQty.jsx';
 
 const COLLECTIONS = [
-  { id: 'all', label: 'All 12 Toys' },
+  { id: 'all', label: 'All Sensory Tools' },
   { id: 'squishies_calm', label: 'Slow-Rise Squishies' },
-  { id: 'fidget_spinners', label: 'R188 Spinners' },
+  { id: 'fidget_spinners', label: 'Spinners & Rings' },
   { id: 'clickers_sliders', label: 'Tactile Clickers' },
-  { id: 'musical_plush', label: 'Musical Plush' },
+  { id: 'musical_plush', label: 'Comfort Plush' },
 ];
 
 const KC_US_STATES = [
@@ -135,6 +143,7 @@ export default function App() {
   const [helpTab, setHelpTab] = useState('track');
   const [helpOrderId, setHelpOrderId] = useState('');
   const [receiptModal, setReceiptModal] = useState({ open: false, orderId: '', email: '' });
+  const [authState, setAuthState] = useState({ authenticated: false, user: null });
   const [showWishlistOnly, setShowWishlistOnly] = useState(false);
   const [wishlist, setWishlist] = useState(() => {
     try {
@@ -215,7 +224,6 @@ export default function App() {
     };
   });
 
-  const [authState, setAuthState] = useState({ authenticated: false, user: null });
   const [accountOpen, setAccountOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [bundleConfig, setBundleConfig] = useState({ active: true, min_items: 3, discount_pct: 12 });
@@ -515,10 +523,10 @@ export default function App() {
   const heroItems = useMemo(() => {
     if (!catalog.length) return [];
     const wanted = [
-      'SH-REAL-01',
-      'SH-REAL-04',
-      'SH-REAL-08',
-      'SH-REAL-10',
+      'kc_cj_01',
+      'kc_cj_12',
+      'kc_cj_16',
+      'kc_cj_22',
     ];
     const picked = wanted.map((id) => catalog.find((c) => c.id === id)).filter(Boolean);
     return picked.length ? picked : catalog.slice(0, 4);
@@ -726,56 +734,16 @@ export default function App() {
         </div>
       )}
 
-      <div
-        className="guspro-network-strip"
-        style={{
-          background: '#111827',
-          color: '#f8fafc',
-          borderBottom: '1px solid rgba(245, 208, 97, 0.35)',
-          padding: '6px 18px',
-          fontSize: '0.72rem',
-          letterSpacing: '0.05em',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          flexWrap: 'wrap',
-          gap: '8px',
-        }}
-      >
-        <a
-          href={gusproHubUrl}
-          style={{
-            color: '#fbbf24',
-            fontWeight: 700,
-            textDecoration: 'none',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-          }}
-        >
-          <span
-            style={{
-              border: '1px solid rgba(251, 191, 36, 0.55)',
-              padding: '1px 7px',
-              borderRadius: '4px',
-              letterSpacing: '0.08em',
-              textTransform: 'uppercase',
-              fontSize: '0.66rem',
-            }}
-          >
-            by GusPro
-          </span>
-          <span style={{ color: '#f1f5f9', fontWeight: 500 }}>
-            Shared GusPro % Rewards Network • View all accumulating boutiques
-          </span>
-        </a>
-        <a
-          href={gusproHubUrl}
-          style={{ color: '#fbbf24', textDecoration: 'underline', fontWeight: 700, fontSize: '0.72rem' }}
-        >
-          GusPro District US
-        </a>
-      </div>
+      <GusProStoresStrip
+        currentSlug="sensory-haven-us"
+        locale="en-US"
+        userDiscountPct={Math.floor(Number(authState?.user?.unlocked_vault_pct || authState?.user?.available_discount_pct || 0))}
+        isSignedIn={Boolean(authState?.authenticated && authState?.user)}
+        accentColor="#2d6a4f"
+        bgColor="#111827"
+        textColor="#f8fafc"
+        goldColor="#fbbf24"
+      />
 
       {gusproPopupOpen && (
         <div
@@ -863,6 +831,7 @@ export default function App() {
         }}
       >
         <div
+          className="kc-header-row"
           style={{
             maxWidth: '1260px',
             margin: '0 auto',
@@ -913,7 +882,7 @@ export default function App() {
             </a>
           </nav>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.48rem' }}>
+          <div className="kc-header-actions" style={{ display: 'flex', alignItems: 'center', gap: '0.48rem' }}>
             {authState?.user?.is_admin && (
               <button
                 type="button"
@@ -1007,12 +976,14 @@ export default function App() {
             =================================================================== */}
         <div
           ref={heroTrackRef}
+          className="kc-hero-track"
           style={{
             position: 'relative',
             height: heroItems.length >= 4 ? '280vh' : 'auto',
           }}
         >
           <section
+            className="kc-hero-stage"
             aria-label="Featured 4-item scroll showcase"
             style={{
               position: heroItems.length >= 4 ? 'sticky' : 'relative',
@@ -1116,7 +1087,7 @@ export default function App() {
                           gap: '0.3rem',
                         }}
                       >
-                        <span>Shop All 12 Toys</span>
+                        <span>Shop All Sensory Tools</span>
                         <ArrowDown size={14} />
                       </a>
                     </div>

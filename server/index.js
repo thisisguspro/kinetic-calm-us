@@ -34,7 +34,10 @@ import {
   markOrderAwaitingStripeSettlement,
   abortOrderBeforeDispatch,
   reconcileStripePayoutAndAutoDispatch,
+  syncCjTrackingForOrders,
 } from './payoutFulfillmentEngine.js';
+import { attachLiveOpsGuard } from './liveOpsGuard.js';
+import { createGusProVaultClient } from '../shared/gusproVaultClient.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -61,6 +64,55 @@ const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const PORT = Number(process.env.PORT || 3007);
 const IS_PROD = process.env.NODE_ENV === 'production';
 const emailService = createEmailService({ rootDir: ROOT_DIR, dataDir: DATA_DIR });
+
+const gusproVault = createGusProVaultClient({
+  storeSlug: 'sensory-haven-us',
+});
+
+async function syncUserSharedVault(user) {
+  if (!user?.email) return user;
+  try {
+    const res = await gusproVault.getBalance({
+      email: user.email,
+      seedPct: Math.floor(Number(user.unlocked_vault_pct || 0)),
+      referralCode: user.referral_code || ''
+    });
+    if (res?.ok && Number.isFinite(Number(res.available_discount_pct))) {
+      const sharedPct = Math.max(0, Math.floor(Number(res.available_discount_pct)));
+      user.unlocked_vault_pct = sharedPct;
+      user.available_discount_pct = sharedPct;
+      const store = readStore();
+      if (store.users?.[user.id]) {
+        store.users[user.id].unlocked_vault_pct = sharedPct;
+        const em = normalizeEmail(user.email);
+        if (store.customers?.[em]) store.customers[em].max_unlocked_pct = sharedPct;
+        writeStore(store);
+      }
+      user.shared_vault_synced = true;
+    }
+  } catch {}
+  return user;
+}
+
+const TRUSTED_PROD_HOSTS_KC = new Set([
+  'kineticcalm.com',
+  'www.kineticcalm.com',
+  'kinetic-calm-us.onrender.com',
+  'sensory-haven-us.onrender.com',
+]);
+function getSafeOriginKc(req) {
+  if (isRealCred(process.env.PUBLIC_CANONICAL_ORIGIN)) {
+    return process.env.PUBLIC_CANONICAL_ORIGIN.trim().replace(/\/+$/, '');
+  }
+  const host = String(req.get('host') || '127.0.0.1:3007').toLowerCase();
+  if (!IS_PROD && (host.startsWith('localhost') || host.startsWith('127.0.0.1'))) {
+    return `http://${host}`;
+  }
+  if (TRUSTED_PROD_HOSTS_KC.has(host)) {
+    return `https://${host}`;
+  }
+  return 'https://kinetic-calm-us.onrender.com';
+}
 const BIND_HOST = IS_PROD ? '0.0.0.0' : '127.0.0.1';
 
 const isRealCred = (val) =>
@@ -145,6 +197,11 @@ app.use(
     },
   })
 );
+
+const liveOpsGuard = attachLiveOpsGuard(app, {
+  serviceSlug: 'sensory-haven-us',
+  serviceName: 'Kinetic Calm',
+});
 
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 app.use(
@@ -337,13 +394,60 @@ app.get(
   }
 );
 
-app.get('/api/auth/me', (req, res) => {
+app.get('/api/auth/me', async (req, res) => {
   const loggedIn = Boolean(req.isAuthenticated && req.isAuthenticated() && req.user?.id);
-  const fresh = loggedIn ? getUserById(req.user.id) : null;
+  const fresh = loggedIn ? await syncUserSharedVault(getUserById(req.user.id)) : null;
   res.json({
     authenticated: Boolean(fresh),
     google_oauth_live_configured: hasGoogleCreds,
-    user: fresh || null,
+    shared_vault_status: gusproVault.getStatus(),
+    user: fresh ? { ...fresh, available_discount_pct: Math.floor(Number(fresh.unlocked_vault_pct || 0)) } : null,
+  });
+});
+
+app.get('/api/account/export', requireAuth, async (req, res) => {
+  const user = await syncUserSharedVault(req.currentUser);
+  const store = readStore();
+  const em = normalizeEmail(user.email);
+  const myOrders = (store.orders || []).filter((o) => normalizeEmail(o.customer_email) === em);
+  res.setHeader('Content-Disposition', `attachment; filename="kinetic-calm-data-${user.referral_code || 'account'}.json"`);
+  return res.json({
+    exported_at: new Date().toISOString(),
+    legal_basis: 'CCPA / CPRA Consumer Data Portability Export',
+    controller: 'Kinetic Calm (GusPro US)',
+    profile: user,
+    orders: myOrders,
+  });
+});
+
+app.delete('/api/account/me', requireAuth, async (req, res, next) => {
+  const userId = req.currentUser.id;
+  const userEmail = normalizeEmail(req.currentUser.email);
+  const store = readStore();
+  if (store.users?.[userId]) delete store.users[userId];
+  if (userEmail && store.customers?.[userEmail]) delete store.customers[userEmail];
+  for (const o of store.orders || []) {
+    if (normalizeEmail(o.customer_email) === userEmail) {
+      o.customer_email = 'anonymized@privacy.invalid';
+      o.shipping_address = null;
+    }
+  }
+  store.pending_checkouts = (store.pending_checkouts || []).filter((d) => normalizeEmail(d.customer_email) !== userEmail);
+  writeStore(store);
+  if (userEmail) {
+    await gusproVault.deleteUser({ email: userEmail }).catch(() => {});
+  }
+  req.logout((err) => {
+    if (err) return next(err);
+    if (req.session) {
+      req.session.destroy(() => {
+        res.clearCookie('kc_us_sid');
+        return res.json({ ok: true, deleted: true });
+      });
+    } else {
+      res.clearCookie('kc_us_sid');
+      return res.json({ ok: true, deleted: true });
+    }
   });
 });
 
@@ -542,7 +646,11 @@ app.post('/api/admin/promos', requireAdminAuth, (req, res) => {
     writeStore(store);
     return res.json({ ok: true, promo_codes: store.promo_codes });
   }
-  const pct = Math.max(1, Math.min(MAX_LOYALTY_DISCOUNT_PCT, Number(discount_pct || 10)));
+  const rawPct = Number(discount_pct ?? 10);
+  if (!Number.isFinite(rawPct) || rawPct < 1 || rawPct > MAX_LOYALTY_DISCOUNT_PCT) {
+    return res.status(400).json({ error: `Promo discount must be between 1% and ${MAX_LOYALTY_DISCOUNT_PCT}% to preserve the break-even margin shield.` });
+  }
+  const pct = Math.floor(rawPct);
   const minSub = Math.max(0, Number(min_subtotal_usd || 0));
   store.promo_codes[cleanCode] = {
     discount_pct: pct,
@@ -742,7 +850,7 @@ app.get('/api/catalog', (_req, res) => {
   const baseById = new Map(loadCatalog().map((x) => [x.id, x]));
   const catalog = livePriceSync
     .applyLivePriceOverrides(Array.from(baseById.values()))
-    .map(({ cost_usd: _hiddenCost, verified_source_url: _vsu, verified_image_source: _vis, ...publicSku }) => {
+    .map(({ cost_usd: _hiddenCost, verified_source_url: _vsu, verified_image_source: _vis, cj_pid: _cp, cj_variant_id: _cv, cj_sku: _cs, cj_logistic_name: _cl, cj_prod_usd: _cpr, cj_ship_usd: _csh, cj_landed_usd: _cla, wholesale_cost_ratio: _wcr, supplier_vid: _sv, ...publicSku }) => {
       const isDirect = publicSku.track === 'TRACK_A_DIRECT';
       const rawSku = baseById.get(publicSku.id) || publicSku;
       const margins = computeSkuMargins({ ...rawSku, ...publicSku });
@@ -820,12 +928,16 @@ app.get('/api/compliance-audit', (_req, res) => {
   });
 });
 
-app.post('/api/quote', (req, res) => {
+app.post('/api/quote', async (req, res) => {
   const { items, promo_code, vault_discount_pct, email, referral_code } = req.body || {};
-  const sessionEmail = req.user?.id ? getUserById(req.user.id)?.email : '';
-  const effectiveEmail = sessionEmail || email || '';
+  const sessionUser = req.user?.id ? await syncUserSharedVault(getUserById(req.user.id)) : null;
+  const effectiveEmail = sessionUser?.email || email || '';
   const effectiveRef = referral_code || req.session?.pendingReferralCode || '';
-  const quote = computeServerQuote(items, promo_code, vault_discount_pct, effectiveEmail, effectiveRef);
+  const authedVaultPct = sessionUser ? Math.floor(Number(sessionUser.unlocked_vault_pct || 0)) : 0;
+  const quote = computeServerQuote(items, promo_code, sessionUser ? vault_discount_pct : 0, effectiveEmail, effectiveRef, authedVaultPct);
+  if (quote.invalid_quantity_error) {
+    return res.status(400).json({ error: quote.invalid_quantity_error });
+  }
   res.json(quote);
 });
 
@@ -941,6 +1053,9 @@ function finalizePaidOrder(store, orderId, stripeSession) {
         const usedPct = Math.max(0, Math.floor(Number(order.vault_applied_pct ?? parsedFromTag)));
         u.unlocked_vault_pct = Math.max(0, Math.floor(Number(u.unlocked_vault_pct || 0)) - usedPct);
         cust.max_unlocked_pct = u.unlocked_vault_pct;
+        if (customerEmail && usedPct > 0) {
+          gusproVault.commit({ email: customerEmail, orderId: order.id, pct: usedPct }).catch(() => {});
+        }
       }
       if (String(order.discount_source || '').startsWith('FRIEND_REFERRAL_')) {
         u.friend_welcome_used = true;
@@ -953,6 +1068,9 @@ function finalizePaidOrder(store, orderId, stripeSession) {
     if (owner && normalizeEmail(owner.email) !== customerEmail) {
       owner.referrals_completed_count = Number(owner.referrals_completed_count || 0) + 1;
       owner.unlocked_vault_pct = Math.floor(Number(owner.unlocked_vault_pct || 0)) + 10;
+      if (owner.email) {
+        gusproVault.earn({ email: owner.email, pct: 10, reason: 'REFERRAL_REWARD', orderId: order.id }).catch(() => {});
+      }
       if (store.customers?.[normalizeEmail(owner.email)]) {
         store.customers[normalizeEmail(owner.email)].max_unlocked_pct = owner.unlocked_vault_pct;
       }
@@ -965,15 +1083,19 @@ function finalizePaidOrder(store, orderId, stripeSession) {
 
 app.post('/api/checkout', async (req, res) => {
   const { items, promo_code, vault_discount_pct, email, referral_code, shipping_address } = req.body || {};
-  const sessionUser = req.user?.id ? getUserById(req.user.id) : null;
+  const sessionUser = req.user?.id ? await syncUserSharedVault(getUserById(req.user.id)) : null;
   const cleanEmail = normalizeEmail(sessionUser?.email || shipping_address?.email || email);
   const effectiveRef = referral_code || req.session?.pendingReferralCode || '';
-  const quote = computeServerQuote(items, promo_code, vault_discount_pct, cleanEmail, effectiveRef);
+  const authedVaultPct = sessionUser ? Math.floor(Number(sessionUser.unlocked_vault_pct || 0)) : 0;
+  const quote = computeServerQuote(items, promo_code, sessionUser ? vault_discount_pct : 0, cleanEmail, effectiveRef, authedVaultPct);
+  if (quote.invalid_quantity_error) {
+    return res.status(400).json({ error: quote.invalid_quantity_error });
+  }
   if (!quote.items.length) {
     return res.status(400).json({ error: 'Your sensory bag has no direct-checkout items.' });
   }
   if (!quote.margin_guard_ok) {
-    return res.status(400).json({ error: 'Order rejected by server-side 20% minimum net margin guard.' });
+    return res.status(400).json({ error: 'Order rejected by server-side break-even margin shield.' });
   }
   const addrCheck = validateUsShippingAddress(shipping_address);
   if (!addrCheck.ok) {
@@ -995,7 +1117,7 @@ app.post('/api/checkout', async (req, res) => {
   }
 
   const orderId = `KC-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-  const origin = `${req.protocol}://${req.get('host')}`;
+  const origin = getSafeOriginKc(req);
   const shippingSummary = `${cleanAddress.street}${cleanAddress.apt ? ` ${cleanAddress.apt}` : ''}, ${cleanAddress.city}, ${cleanAddress.state} ${cleanAddress.zip}`.slice(0, 420);
 
   const params = new URLSearchParams();
@@ -1056,6 +1178,17 @@ app.post('/api/checkout', async (req, res) => {
   params.set('metadata[shipping_summary]', shippingSummary);
   if (effectiveRef) params.set('metadata[referral_code]', effectiveRef);
 
+  let sharedVaultReserved = false;
+  if (sessionUser?.email && quote.vault_applied_pct > 0) {
+    const rsv = await gusproVault.reserve({ email: sessionUser.email, orderId, pct: quote.vault_applied_pct });
+    if (!rsv?.ok) {
+      return res.status(rsv?.status || 409).json({
+        error: rsv?.error || 'Your shared GusPro % discount balance is reserved or spent on another store. Please refresh.'
+      });
+    }
+    sharedVaultReserved = true;
+  }
+
   try {
     const stripeRes = await fetch('https://api.stripe.com/v1/checkout/sessions', {
       method: 'POST',
@@ -1068,6 +1201,9 @@ app.post('/api/checkout', async (req, res) => {
     });
     const sessionData = await stripeRes.json();
     if (!stripeRes.ok || !sessionData?.url || !sessionData?.id) {
+      if (sharedVaultReserved && sessionUser?.email) {
+        await gusproVault.release({ email: sessionUser.email, orderId }).catch(() => {});
+      }
       return res.status(502).json({ error: sessionData?.error?.message || 'Unable to initialize Stripe Checkout session. No order was placed.' });
     }
     const store = readStore();
@@ -1118,6 +1254,9 @@ app.post('/api/checkout/abandon', (req, res) => {
   if (idx === -1) return res.json({ ok: true, already_removed: true });
   const [draft] = store.pending_checkouts.splice(idx, 1);
   writeStore(store);
+  if (draft?.customer_email && Number(draft?.vault_applied_pct || 0) > 0) {
+    gusproVault.release({ email: draft.customer_email, orderId: draft.id }).catch(() => {});
+  }
   const stripeKey = isRealCred(process.env.STRIPE_SECRET_KEY) ? process.env.STRIPE_SECRET_KEY.trim() : '';
   if (stripeKey && draft.stripe_session_id) {
     fetch(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(draft.stripe_session_id)}/expire`, {
@@ -1347,3 +1486,13 @@ app.listen(PORT, BIND_HOST, () => {
   console.log(`KINETIC CALM US storefront listening on http://${BIND_HOST}:${PORT}`);
   livePriceSync.start();
 });
+
+
+// Background 30-minute CJ Dropshipping tracking sync
+setInterval(async () => {
+  try {
+    const store = readStore();
+    const res = await syncCjTrackingForOrders({ orders: store.orders || [], emailService, locale: 'en-US' });
+    if (res?.updated_orders?.length > 0) writeStore(store);
+  } catch {}
+}, 30 * 60 * 1000).unref();

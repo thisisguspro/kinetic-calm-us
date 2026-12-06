@@ -146,7 +146,7 @@ export default function LegalViews({ open, initialTab = 'fda', onClose }) {
                 KINETIC CALM practices Zero-Fake-Data and strict data minimization. We normalize email identifiers safely using Unicode NFKC and store only information necessary for order quotes, waitlist drop alerts you request, and transactional fulfillment.
               </p>
               <p style={{ margin: 0 }}>
-                <strong>Self-Serve Data Deletion (Exclusão / Deletion of Personal Data):</strong> California residents (CCPA/CPRA) and all US customers have the right to request export or immediate deletion of their stored email or waitlist entry by contacting privacy@kineticcalm.us or using the Antonella Founder Privacy Hub. We never sell or rent customer personal data to third-party brokers.
+                <strong>Self-Serve Data Deletion (Right to Delete Personal Data):</strong> California residents (CCPA/CPRA) and all US customers have the right to request export or immediate deletion of their stored email or waitlist entry by contacting privacy@kineticcalm.us or using the Antonella Founder Privacy Hub. We never sell or rent customer personal data to third-party brokers.
               </p>
             </div>
           )}

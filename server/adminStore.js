@@ -2,6 +2,18 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  MIN_FULL_PRICE_MARGIN_PCT,
+  MIN_NET_MARGIN_PCT as MIN_DISC_MARGIN_PCT,
+  MIN_DISCOUNTED_PROFIT_USD,
+  MAX_VAULT_CAP_PCT,
+  DEFAULT_SHIPPING_USD,
+  DEFAULT_TAX_RATE_PCT,
+  computeUnitMarginMetrics,
+  computeMinSafeProductPrice,
+  computeExactSafeDiscountCapPct,
+  computeCartNetMetrics,
+} from '../shared/marginEngine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -10,14 +22,14 @@ export const DATA_DIR = process.env.DATA_DIR || path.join(ROOT_DIR, 'data');
 const STORE_PATH = path.join(DATA_DIR, 'kinetic_calm_store.json');
 
 export const MIN_NET_MARGIN_PCT = 20.0;
-export const MAX_LOYALTY_DISCOUNT_PCT = 30.0;
+export const MAX_LOYALTY_DISCOUNT_PCT = 25.0;
 export const FRIEND_REFERRAL_WELCOME_PCT = 10.0;
 export const REFERRER_REWARD_STEP_PCT = 10.0;
 export const STRIPE_FEE_PCT = 0.029;
 export const STRIPE_FIXED_USD = 0.30;
 export const FREE_US_SHIPPING_THRESHOLD = 65.0;
 export const FREE_GIFT_THRESHOLD_USD = 85.0;
-export const STANDARD_US_SHIPPING_USD = 6.95;
+export const STANDARD_US_SHIPPING_USD = 4.95;
 
 export const SUPER_ADMIN_EMAILS = Object.freeze([
   'gmromeu13@gmail.com',
@@ -262,33 +274,44 @@ export function computeSkuMargins(item) {
       passes_20pct_floor: true,
     };
   }
-  const stripeFull = effectiveRetail * STRIPE_FEE_PCT + STRIPE_FIXED_USD;
-  const fullMargin = ((effectiveRetail - cost - stripeFull) / effectiveRetail) * 100;
-
-  const rawExactSafeCap =
-    effectiveRetail > 0 && cost > 0
-      ? Math.floor(
-          (1 -
-            (cost + STRIPE_FIXED_USD) /
-              ((1 - MIN_NET_MARGIN_PCT / 100 - STRIPE_FEE_PCT) * effectiveRetail)) *
-            100
-        )
-      : 0;
-  const candidateCap = Math.min(MAX_LOYALTY_DISCOUNT_PCT, Math.max(0, rawExactSafeCap));
+  const fullM = computeUnitMarginMetrics({
+    sellingPriceUsd: effectiveRetail,
+    costUsd: cost,
+    shippingUsd: Number(item.shipping_usd ?? DEFAULT_SHIPPING_USD),
+    taxRatePct: Number(item.tax_rate_pct ?? DEFAULT_TAX_RATE_PCT),
+  });
+  const candidateCap = computeExactSafeDiscountCapPct({
+    basePriceUsd: effectiveRetail,
+    costUsd: cost,
+    shippingUsd: Number(item.shipping_usd ?? DEFAULT_SHIPPING_USD),
+    taxRatePct: Number(item.tax_rate_pct ?? DEFAULT_TAX_RATE_PCT),
+    maxCapPct: Math.min(MAX_VAULT_CAP_PCT, Number(item.max_discount_pct || item.max_vault_discount_pct || MAX_VAULT_CAP_PCT)),
+    minMarginPct: MIN_DISC_MARGIN_PCT,
+    minProfitUsd: MIN_DISCOUNTED_PROFIT_USD,
+  });
   const appliedMaxDisc =
-    item.vault_discount_eligible && !item.is_on_promotion && candidateCap >= 10
+    item.vault_discount_eligible !== false && !item.is_on_promotion && candidateCap >= 10
       ? candidateCap
       : 0;
   const discountedPrice = Number((effectiveRetail * (1 - appliedMaxDisc / 100)).toFixed(2));
-  const stripeDisc = discountedPrice * STRIPE_FEE_PCT + STRIPE_FIXED_USD;
-  const discMargin = ((discountedPrice - cost - stripeDisc) / discountedPrice) * 100;
+  const discM = computeUnitMarginMetrics({
+    sellingPriceUsd: discountedPrice,
+    costUsd: cost,
+    shippingUsd: Number(item.shipping_usd ?? DEFAULT_SHIPPING_USD),
+    taxRatePct: Number(item.tax_rate_pct ?? DEFAULT_TAX_RATE_PCT),
+  });
 
   return {
-    full_price_margin_pct: Number(fullMargin.toFixed(2)),
+    full_price_margin_pct: fullM.net_margin_pct,
     max_vault_discount_pct: appliedMaxDisc,
     max_discount_pct: appliedMaxDisc,
-    discounted_30_margin_pct: Number(discMargin.toFixed(2)),
-    passes_20pct_floor: fullMargin >= MIN_NET_MARGIN_PCT && discMargin >= MIN_NET_MARGIN_PCT,
+    discounted_30_margin_pct: discM.net_margin_pct,
+    discounted_25_margin_pct: discM.net_margin_pct,
+    discounted_25_profit_usd: discM.net_profit_usd,
+    passes_20pct_floor:
+      fullM.net_margin_pct >= MIN_FULL_PRICE_MARGIN_PCT &&
+      discM.net_margin_pct >= MIN_DISC_MARGIN_PCT &&
+      discM.net_profit_usd >= MIN_DISCOUNTED_PROFIT_USD,
   };
 }
 
@@ -297,7 +320,8 @@ export function computeServerQuote(
   promoCode = '',
   useVaultDiscountPct = 0,
   customerEmail = '',
-  referralCode = ''
+  referralCode = '',
+  explicitAuthenticatedVaultPct = null
 ) {
   const catalog = loadCatalog();
   const byId = new Map(catalog.map((c) => [c.id, c]));
@@ -311,8 +335,14 @@ export function computeServerQuote(
   let hasPromoItem = false;
   let totalDirectQty = 0;
 
+  let invalidQuantityError = null;
   for (const entry of Array.isArray(cartItems) ? cartItems : []) {
-    const qty = Math.max(1, Math.min(20, Math.floor(Number(entry?.quantity || 1))));
+    const rawQty = entry?.quantity === undefined ? 1 : Number(entry.quantity);
+    if (!Number.isFinite(rawQty) || !Number.isInteger(rawQty) || rawQty < 1 || rawQty > 10) {
+      invalidQuantityError = 'Invalid item quantity. Must be a whole number between 1 and 10.';
+      break;
+    }
+    const qty = rawQty;
     const sku = byId.get(String(entry?.id || ''));
     if (!sku || sku.track !== 'TRACK_A_DIRECT') continue;
     const unitPrice =
@@ -337,6 +367,9 @@ export function computeServerQuote(
       unit_price_usd: unitPrice,
       line_total_usd: Number(lineTotal.toFixed(2)),
       age_grade: sku.age_grade,
+      cj_variant_id: sku.cj_variant_id || sku.supplier_vid || null,
+      verified_source_url: sku.verified_source_url || null,
+      distributor_name: sku.distributor_name || 'CJ Dropshipping US Direct',
     });
   }
 
@@ -348,17 +381,25 @@ export function computeServerQuote(
   const validRefOwner = cleanRef ? findReferralOwnerByCode(cleanRef) : null;
   const selfReferral = validRefOwner && email && normalizeEmail(validRefOwner.email) === email;
 
-  // Max safe dollar discount that keeps aggregate net margin >= 20.0%
-  const maxSafeDiscount = Math.max(
-    0,
-    subtotal - wholesaleTotal / (1 - MIN_NET_MARGIN_PCT / 100 - STRIPE_FEE_PCT) - STRIPE_FIXED_USD
-  );
+  // Max safe dollar discount under Break-Even-Plus Shield (>= 4.0% net margin & >= $0.65 profit after Stripe + 2% reserve)
+  const minSafeSub =
+    wholesaleTotal > 0
+      ? computeMinSafeProductPrice({
+          costUsd: wholesaleTotal,
+          shippingUsd: STANDARD_US_SHIPPING_USD,
+          taxRatePct: DEFAULT_TAX_RATE_PCT,
+          minMarginPct: MIN_DISC_MARGIN_PCT,
+          minProfitUsd: MIN_DISCOUNTED_PROFIT_USD,
+        })
+      : 0;
+  const maxSafeDiscount = Math.max(0, Number((subtotal - minSafeSub).toFixed(2)));
 
   let discountUsd = 0;
   let discountSource = 'NONE';
   let capNote = '';
   let vaultAppliedPct = 0;
-  let vaultRemainingPct = customerRecord ? Math.max(0, Math.floor(Number(customerRecord.max_unlocked_pct || 0))) : 0;
+  // Security: Vault % may ONLY be redeemed when authenticated (explicitAuthenticatedVaultPct passed by server session)
+  let vaultRemainingPct = explicitAuthenticatedVaultPct !== null && Number.isFinite(Number(explicitAuthenticatedVaultPct)) ? Math.max(0, Math.floor(Number(explicitAuthenticatedVaultPct))) : 0;
 
   // Priority (strictly non-stackable so discounts never compound past 30% or 20% margin floor):
   // 1) Explicit Promo Code -> 2) Calm Club Vault Credit -> 3) Friend Referral Welcome (10%) -> 4) Automatic 3-Piece Calm Kit Bundle (12%)
@@ -412,13 +453,16 @@ export function computeServerQuote(
   const freeGiftThreshold = Number(store.bundle_config?.free_gift_threshold_usd || FREE_GIFT_THRESHOLD_USD);
   const freeGiftUnlocked = discountedSubtotal >= freeGiftThreshold;
 
-  const stripeFee = discountedSubtotal > 0 ? discountedSubtotal * STRIPE_FEE_PCT + STRIPE_FIXED_USD : 0;
-  const estNetMarginPct =
-    discountedSubtotal > 0
-      ? Number((((discountedSubtotal - wholesaleTotal - stripeFee) / discountedSubtotal) * 100).toFixed(2))
-      : 0;
+  const cartNet = computeCartNetMetrics({
+    discountedSubtotalUsd: discountedSubtotal,
+    totalCostUsd: wholesaleTotal,
+    shippingUsd,
+    taxUsd: Number(((discountedSubtotal * DEFAULT_TAX_RATE_PCT) / 100).toFixed(2)),
+  });
+  const estNetMarginPct = cartNet.net_margin_pct;
 
   return {
+    invalid_quantity_error: invalidQuantityError,
     items: normalizedItems,
     total_direct_qty: totalDirectQty,
     subtotal_usd: Number(subtotal.toFixed(2)),
@@ -434,7 +478,7 @@ export function computeServerQuote(
     free_gift_label: store.bundle_config?.free_gift_label || 'Free Calm Strip Travel Pack',
     bundle_config: store.bundle_config,
     total_usd: estimatedTotal,
-    margin_guard_ok: normalizedItems.length === 0 ? true : estNetMarginPct >= MIN_NET_MARGIN_PCT,
+    margin_guard_ok: Boolean(!invalidQuantityError && (normalizedItems.length === 0 || (estNetMarginPct >= MIN_DISC_MARGIN_PCT && cartNet.net_profit_usd >= MIN_DISCOUNTED_PROFIT_USD))),
     estimated_net_margin_pct: estNetMarginPct,
   };
 }

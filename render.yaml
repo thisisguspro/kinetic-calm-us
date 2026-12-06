@@ -36,3 +36,19 @@ services:
         sync: false
       - key: STRIPE_WEBHOOK_SECRET
         sync: false
+
+      # Live CJ Dropshipping API v2 Auto-Fulfillment & Tracking
+      - key: CJ_API_KEY
+        sync: false
+
+      # Transactional Order & Tracking Emails (Gmail SMTP)
+      - key: GMAIL_USER
+        sync: false
+      - key: GMAIL_APP_PASSWORD
+        sync: false
+
+      # Cross-Store Shared GusPro % Discount Vault Sync (Points to always-on Hub)
+      - key: GUSPRO_VAULT_HUB_URL
+        value: https://la-petite-lune.onrender.com
+      - key: GUSPRO_VAULT_SECRET
+        sync: false

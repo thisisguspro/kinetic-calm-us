@@ -361,6 +361,31 @@ p {
 }
 
 @media (max-width: 900px) {
+  .kc-header-row {
+    flex-wrap: wrap !important;
+    row-gap: 0.45rem !important;
+    padding: 0.55rem 0.75rem !important;
+  }
+  .kc-header-actions {
+    flex-wrap: wrap !important;
+    gap: 0.35rem !important;
+    width: 100% !important;
+    justify-content: flex-start !important;
+  }
+  .kc-header-actions button {
+    padding: 0.38rem 0.62rem !important;
+    font-size: 0.74rem !important;
+  }
+  .kc-hero-track {
+    height: auto !important;
+  }
+  .kc-hero-stage {
+    position: relative !important;
+    top: 0 !important;
+    height: auto !important;
+    min-height: auto !important;
+    padding: 1.25rem 0.9rem 1.75rem !important;
+  }
   .pinned-hero-grid {
     grid-template-columns: 1fr;
   }
@@ -469,4 +494,27 @@ input:focus-visible {
   .lux-print-sheet, .lux-print-sheet * { visibility: visible; }
   .lux-print-sheet { position: fixed; left: 0; top: 0; width: 100%; border: none; box-shadow: none; }
   .no-print { display: none !important; }
+}
+
+
+/* === GUSPRO MULTI-DEVICE MOBILE & TABLET HARDENING (16px inputs, 44px tap targets, zero overflow) === */
+html, body, #root {
+  overflow-x: clip;
+  max-width: 100%;
+}
+.product-card, .catalog-card, article[class*="card"] {
+  content-visibility: auto;
+  contain-intrinsic-size: 360px 460px;
+}
+@media (max-width: 768px) {
+  input, select, textarea {
+    font-size: 16px !important;
+  }
+  button, a[role="button"], .btn, [class*="btn-"] {
+    min-height: 44px;
+  }
+  img {
+    max-width: 100%;
+    height: auto;
+  }
 }
