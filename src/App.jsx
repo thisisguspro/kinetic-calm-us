@@ -1589,6 +1589,50 @@ export default function App() {
             </button>
           </div>
         </div>
+
+        <div className="kc-footer-social-bar">
+          <div className="kc-footer-social-heading">Follow Kinetic Calm</div>
+          <nav className="kc-footer-social-links" aria-label="Follow Kinetic Calm">
+            <a
+              href="https://www.facebook.com/profile.php?id=61596298607041"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="kc-footer-social-pill"
+              aria-label="Kinetic Calm official Facebook page (opens in a new tab)"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M22 12.06C22 6.504 17.523 2 12 2S2 6.504 2 12.06c0 5.022 3.657 9.185 8.438 9.94v-7.03H7.898v-2.91h2.54V9.845c0-2.522 1.492-3.915 3.777-3.915 1.094 0 2.238.197 2.238.197v2.476h-1.26c-1.243 0-1.63.776-1.63 1.572v1.885h2.773l-.443 2.91h-2.33V22c4.78-.755 8.437-4.918 8.437-9.94Z" />
+              </svg>
+              <span>Facebook</span>
+            </a>
+            <a
+              href="https://www.youtube.com/@KineticCalmUS"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="kc-footer-social-pill"
+              aria-label="Kinetic Calm official YouTube channel (opens in a new tab)"
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="currentColor"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814ZM9.545 15.568V8.432L15.818 12l-6.273 3.568Z" />
+              </svg>
+              <span>YouTube</span>
+            </a>
+          </nav>
+        </div>
       </footer>
 
       <ProductDetailDrawer
