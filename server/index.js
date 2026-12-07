@@ -1,4 +1,5 @@
 import express from 'express';
+import { buildGeoJsonLdScript, buildGeoRobotsTxt, buildLlmsTxt } from './geoSeo.js';
 import session from 'express-session';
 import createMemoryStore from 'memorystore';
 import passport from 'passport';
@@ -829,8 +830,15 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.get('/robots.txt', (_req, res) => {
-  res.type('text/plain').send('User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /auth/\nSitemap: /sitemap.xml\n');
+app.get('/robots.txt', (req, res) => {
+  const origin = `${req.protocol}://${req.get('host')}`;
+  res.type('text/plain; charset=utf-8').send(buildGeoRobotsTxt(origin, ['/api/', '/auth/']));
+});
+
+app.get('/llms.txt', (req, res) => {
+  const origin = `${req.protocol}://${req.get('host')}`;
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.type('text/markdown; charset=utf-8').send(buildLlmsTxt(origin, loadCatalog()));
 });
 
 app.get('/sitemap.xml', (req, res) => {
@@ -1474,10 +1482,24 @@ registerStoreOpsRoutes(app, {
   },
 });
 
-app.get('*', (_req, res) => {
+app.get('*', (req, res) => {
   const distIndex = path.join(DIST_DIR, 'index.html');
   if (fs.existsSync(distIndex)) {
-    return res.sendFile(distIndex);
+    try {
+      const origin = `${req.protocol}://${req.get('host')}`;
+      const rawHtml = fs.readFileSync(distIndex, 'utf-8');
+      const ldScript = buildGeoJsonLdScript(origin, loadCatalog());
+      const llmsLink = `<link rel="alternate" type="text/markdown" href="${origin}/llms.txt" title="LLMs.txt" />`;
+      const injected = rawHtml.includes('</head>')
+        ? rawHtml.replace('</head>', `${llmsLink}
+${ldScript}
+</head>`)
+        : `${rawHtml}
+${ldScript}`;
+      return res.type('text/html; charset=utf-8').send(injected);
+    } catch {
+      return res.sendFile(distIndex);
+    }
   }
   return res.status(503).send('KINETIC CALM frontend build missing — run npm run build.');
 });
