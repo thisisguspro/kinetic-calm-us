@@ -1584,6 +1584,14 @@ export default function App() {
             <button type="button" onClick={() => { setLegalTab('cpsia'); setLegalOpen(true); }} style={{ background: 'none', border: 'none', padding: 0, color: 'var(--text-muted)', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600 }}>
               CPSC &amp; Wellness Info
             </button>
+            <a
+              href="https://wa.me/556284775651?text=Hi!%20I%20need%20help%20with%20Kinetic%20Calm."
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{ color: 'var(--text)', textDecoration: 'underline', fontSize: '0.8rem', fontWeight: 600 }}
+            >
+              WhatsApp Support: +55 (62) 8477-5651
+            </a>
             <button type="button" onClick={() => setAdminOpen(true)} style={{ background: 'none', border: 'none', padding: 0, color: 'var(--text-muted)', cursor: 'pointer', fontSize: '0.8rem', fontWeight: 600 }}>
               Admin Login
             </button>

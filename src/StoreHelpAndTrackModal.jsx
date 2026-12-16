@@ -351,6 +351,41 @@ export function StoreHelpAndTrackModal({
 
           {tab === 'support' && (
             <form onSubmit={handleSupportSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div
+                style={{
+                  padding: '10px 14px',
+                  background: '#f0fdf4',
+                  border: '1px solid #bbf7d0',
+                  borderRadius: '8px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '8px',
+                  fontSize: '12px',
+                  color: '#14532d',
+                }}
+              >
+                <span>
+                  <strong>Direct WhatsApp Support:</strong> +55 (62) 8477-5651
+                </span>
+                <a
+                  href="https://wa.me/556284775651?text=Hi!%20I%20need%20help%20with%20Kinetic%20Calm."
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{
+                    background: '#15803d',
+                    color: '#ffffff',
+                    padding: '6px 12px',
+                    borderRadius: '6px',
+                    fontWeight: 700,
+                    textDecoration: 'none',
+                    fontSize: '11.5px',
+                  }}
+                >
+                  Chat on WhatsApp
+                </a>
+              </div>
               <div className="lux-form-grid">
                 <div>
                   <label className="lux-label">Your Name *</label>
