@@ -10,6 +10,7 @@ const ROLLING_MINUTES = 5;
 const AUTO_BAN_DURATION_MS = 15 * 60_000;
 const AUTO_BAN_429_THRESHOLD = 40;
 const AUTO_BAN_AUTH_FAIL_THRESHOLD = 25;
+const AUTO_BAN_404_PROBE_THRESHOLD = 25; // HAProxy stick-table 404 route-probe tarpit (#06 @kerem.tech)
 const SHIELD_RPM_LIMIT = 45;
 const MAX_TRACKED_IPS = 5000;
 const MAX_BANNED_IPS = 2000;
@@ -113,7 +114,7 @@ export function attachLiveOpsGuard(app, {
     const key = Math.floor(nowMs / BUCKET_WINDOW_MS);
     let b = minuteBuckets.get(key);
     if (!b) {
-      b = { req: 0, s4xx: 0, s429: 0, s5xx: 0, authFail: 0, webhookFail: 0, paths: new Map() };
+      b = { req: 0, s4xx: 0, s404Probe: 0, s429: 0, s5xx: 0, authFail: 0, webhookFail: 0, paths: new Map() };
       minuteBuckets.set(key, b);
     }
     return b;
@@ -155,6 +156,7 @@ export function attachLiveOpsGuard(app, {
     pruneOldData(nowMs);
     let req5m = 0;
     let s4xx5m = 0;
+    let s404Probe5m = 0;
     let s4295m = 0;
     let s5xx5m = 0;
     let authFail5m = 0;
@@ -164,6 +166,7 @@ export function attachLiveOpsGuard(app, {
     for (const b of minuteBuckets.values()) {
       req5m += b.req;
       s4xx5m += b.s4xx;
+      s404Probe5m += (b.s404Probe || 0);
       s4295m += b.s429;
       s5xx5m += b.s5xx;
       authFail5m += b.authFail;
@@ -199,6 +202,7 @@ export function attachLiveOpsGuard(app, {
       window_minutes: ROLLING_MINUTES,
       req_5m: req5m,
       status_4xx_5m: s4xx5m,
+      status_404_probe_5m: s404Probe5m,
       status_429_5m: s4295m,
       status_5xx_5m: s5xx5m,
       auth_fail_5m: authFail5m,
@@ -280,7 +284,10 @@ export function attachLiveOpsGuard(app, {
 
       if (status >= 500) b.s5xx += 1;
       else if (status === 429) b.s429 += 1;
-      else if (status >= 400) b.s4xx += 1;
+      else if (status >= 400) {
+        b.s4xx += 1;
+        if (status === 404) b.s404Probe = (b.s404Probe || 0) + 1;
+      }
 
       const isWebhook = shortPath.startsWith('/api/webhooks') || shortPath.startsWith('/api/stripe/webhook');
       const isAuthOrBilling =
@@ -300,27 +307,29 @@ export function attachLiveOpsGuard(app, {
       const canAutoBan = (!exempt || isWebhook) && !isValidSentinel && !isLocalhostIp(ip);
       if (canAutoBan) {
         const isAuthOrWhFail = (isWebhook || isAuthOrBilling) && (status === 400 || status === 401 || status === 403);
-        if (status === 429 || isAuthOrWhFail) {
+        const isRouteProbe404 = status === 404;
+        if (status === 429 || isAuthOrWhFail || isRouteProbe404) {
           if (ipOffenses.size >= MAX_TRACKED_IPS && !ipOffenses.has(ip)) {
             pruneOldData(endMs);
           }
           let rec = ipOffenses.get(ip);
           if (!rec || endMs - rec.windowStart > ROLLING_MINUTES * BUCKET_WINDOW_MS) {
-            rec = { windowStart: endMs, c429: 0, cAuth: 0, lastPath: shortPath };
+            rec = { windowStart: endMs, c429: 0, cAuth: 0, c404: 0, lastPath: shortPath };
             ipOffenses.set(ip, rec);
           }
           if (status === 429) rec.c429 += 1;
           if (isAuthOrWhFail) rec.cAuth += 1;
+          if (isRouteProbe404) rec.c404 = (rec.c404 || 0) + 1;
           rec.lastPath = shortPath;
 
           if (
             !bannedIps.has(ip) &&
             bannedIps.size < MAX_BANNED_IPS &&
-            (rec.c429 >= AUTO_BAN_429_THRESHOLD || rec.cAuth >= AUTO_BAN_AUTH_FAIL_THRESHOLD)
+            (rec.c429 >= AUTO_BAN_429_THRESHOLD || rec.cAuth >= AUTO_BAN_AUTH_FAIL_THRESHOLD || (rec.c404 || 0) >= AUTO_BAN_404_PROBE_THRESHOLD)
           ) {
             bannedIps.set(ip, {
               untilMs: endMs + AUTO_BAN_DURATION_MS,
-              reason: rec.c429 >= AUTO_BAN_429_THRESHOLD ? 'rate_limit_flood' : 'auth_webhook_brute_force',
+              reason: rec.c429 >= AUTO_BAN_429_THRESHOLD ? 'rate_limit_flood' : ((rec.c404 || 0) >= AUTO_BAN_404_PROBE_THRESHOLD ? 'route_probe_tarpit' : 'auth_webhook_brute_force'),
               path: shortPath,
               bannedAtIso: new Date(endMs).toISOString(),
             });
